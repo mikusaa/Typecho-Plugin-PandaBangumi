@@ -50,6 +50,50 @@ class FakeElement {
         this.attributes[name] = String(value);
     }
 
+    getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+    }
+
+    insertBefore(child) {
+        this.children.push(child);
+        return child;
+    }
+
+    remove() {}
+
+    replaceWith() {}
+
+    querySelector(selector) {
+        const className = selector.startsWith('.') ? selector.slice(1) : '';
+        if (!className) return null;
+        for (const child of this.children) {
+            if (child.classList && child.classList.contains(className)) return child;
+            const nested = child.querySelector ? child.querySelector(selector) : null;
+            if (nested) return nested;
+        }
+        return null;
+    }
+
+    querySelectorAll(selector) {
+        const results = [];
+        const match = element => {
+            if (selector === '.cal-panel') return element.classList && element.classList.contains('cal-panel');
+            if (selector === '.bgm-poster-card') return element.classList && element.classList.contains('bgm-poster-card');
+            if (selector === '.bgm-poster-card[data-cover-url]') {
+                return element.classList && element.classList.contains('bgm-poster-card') && Boolean(element.dataset.coverUrl);
+            }
+            return false;
+        };
+        const visit = element => {
+            for (const child of element.children) {
+                if (match(child)) results.push(child);
+                if (child.children && child.children.length > 0) visit(child);
+            }
+        };
+        visit(this);
+        return results;
+    }
+
     addEventListener(name, callback) {
         this.listeners = { ...(this.listeners || {}), [name]: callback };
     }
@@ -74,6 +118,7 @@ const sandbox = {
         },
         readyState: 'loading'
     },
+    module: { exports: {} },
     setTimeout,
     window: {
         PandaBangumi: {},
@@ -89,27 +134,52 @@ vm.createContext(sandbox);
 vm.runInContext(source, sandbox, { filename: 'PandaBangumi.js' });
 assert.equal(typeof sandbox.window.PandaBangumi.init, 'function');
 assert.equal(typeof sandbox.window.PandaBangumi.requestQueue.enqueue, 'function');
-const normalize = vm.runInContext('normalizeSubjectCardData', sandbox);
-const normalizeCollection = vm.runInContext('normalizeCollectionType', sandbox);
-const isCompletedCollection = vm.runInContext('isCompletedCollectionType', sandbox);
-const shouldShowProgress = vm.runInContext('shouldShowPosterProgress', sandbox);
-const pickMusicObiColor = vm.runInContext('pickMusicObiColor', sandbox);
-const hslToRgb = vm.runInContext('hslToRgb', sandbox);
-const relativeLuminance = vm.runInContext('relativeLuminance', sandbox);
-const createRequestQueue = vm.runInContext('createRequestQueue', sandbox);
-const abortPendingRequests = vm.runInContext('abortPendingRequests', sandbox);
-const createRequestController = vm.runInContext('createRequestController', sandbox);
-const centerCalendarTab = vm.runInContext('centerCalendarTab', sandbox);
-const fetchJson = vm.runInContext('fetchJson', sandbox);
-const loadImageResource = vm.runInContext('loadImageResource', sandbox);
-const loadImageWithFallback = vm.runInContext('loadImageWithFallback', sandbox);
-const createPosterCard = vm.runInContext('createPosterCard', sandbox);
-const renderCardError = vm.runInContext('renderCardError', sandbox);
-const createCardLoadingState = vm.runInContext('createCardLoadingState', sandbox);
-const createCalendarLoadingState = vm.runInContext('createCalendarLoadingState', sandbox);
-const createCalendarControls = vm.runInContext('createCalendarControls', sandbox);
-const getAirDateBadge = vm.runInContext('getAirDateBadge', sandbox);
-const formatWatcherText = vm.runInContext('formatWatcherText', sandbox);
+[
+    'fetchJson',
+    'normalizeSubjectCardData',
+    'rgbToHsl',
+    'findInfo',
+    'safeImageUrl',
+    'buildBgmUrl',
+    'PandaBangumiRuntime',
+    'PandaBangumiCollectionTypes'
+].forEach(name => {
+    assert.equal(sandbox[name], undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(sandbox, name), false);
+});
+const {
+    abortPendingRequests,
+    buildBgmUrl,
+    buildCalendarCoverUrl,
+    buildCollectionCoverUrl,
+    buildSubjectCoverUrl,
+    centerCalendarTab,
+    createCalendarControls,
+    createCalendarLoadingState,
+    createCardLoadingState,
+    createPosterCard,
+    createRequestController,
+    createRequestQueue,
+    fetchJson,
+    formatWatcherText,
+    getAirDateBadge,
+    getRememberedSubjectType,
+    hslToRgb,
+    isCompletedCollectionType: isCompletedCollection,
+    loadCalendar,
+    loadImageResource,
+    loadImageWithFallback,
+    loadMoreBgm,
+    normalizeCollectionType: normalizeCollection,
+    normalizeSubjectCardData: normalize,
+    pickMusicObiColor,
+    relativeLuminance,
+    rememberSubjectType,
+    renderCard,
+    renderCardError,
+    safeImageUrl,
+    shouldShowPosterProgress: shouldShowProgress
+} = sandbox.module.exports;
 
 const calendarLoadingState = createCalendarLoadingState();
 assert.equal(calendarLoadingState.className, 'bgm-calendar-skeleton');
@@ -196,8 +266,6 @@ sandbox.window.localStorage = {
     getItem: key => (storage.has(key) ? storage.get(key) : null),
     setItem: (key, value) => storage.set(key, String(value))
 };
-const rememberSubjectType = vm.runInContext('rememberSubjectType', sandbox);
-const getRememberedSubjectType = vm.runInContext('getRememberedSubjectType', sandbox);
 assert.equal(getRememberedSubjectType(501), '');
 rememberSubjectType(501, 'music');
 assert.equal(getRememberedSubjectType(501), 'music');
@@ -247,6 +315,52 @@ const directPoster = createPosterCard({
 }, { type: 'calendar' });
 assert.equal(directPoster.dataset.coverUrl, 'https://lain.bgm.tv/r/600/pic/cover/l/test.jpg');
 assert.equal(directPoster.dataset.coverFallbackUrl, 'https://lain.bgm.tv/pic/cover/l/test.jpg');
+
+assert.equal(safeImageUrl('https://lain.bgm.tv/pic/cover/l/test.jpg'), 'https://lain.bgm.tv/pic/cover/l/test.jpg');
+assert.equal(
+    safeImageUrl('https://lain.bgm.tv/pic/cover/l/a"b.jpg?q="1"'),
+    'https://lain.bgm.tv/pic/cover/l/a%22b.jpg?q=%221%22'
+);
+assert.equal(safeImageUrl('https://lain.bgm.tv/pic/cover/l/a"b.jpg').includes('"'), false);
+assert.equal(safeImageUrl('http://lain.bgm.tv/pic/cover/l/a b.jpg'), 'http://lain.bgm.tv/pic/cover/l/a%20b.jpg');
+assert.equal(safeImageUrl('https://user:pass@lain.bgm.tv/pic/cover/l/test.jpg'), '');
+assert.equal(safeImageUrl('javascript:alert(1)'), '');
+
+const customImagePoster = createPosterCard({
+    id: 101,
+    name: 'Custom',
+    url: 'https://bgm.tv/subject/101',
+    cover_version: '1234567890abcdef',
+    img: 'https://lain.bgm.tv/pic/cover/l/ignored.jpg'
+}, {
+    type: 'calendar',
+    imageUrl: 'https://lain.bgm.tv/pic/cover/l/a"b.jpg'
+});
+assert.equal(customImagePoster.dataset.coverUrl, 'https://lain.bgm.tv/pic/cover/l/a%22b.jpg');
+assert.equal(customImagePoster.dataset.coverFallbackUrl, undefined);
+
+const originalBgmBase = sandbox.window.bgmBase;
+try {
+    sandbox.window.bgmBase = 'https://blog.example/index.php?route=PandaBangumi';
+    assert.equal(
+        buildBgmUrl('type=subject&id=101'),
+        'https://blog.example/index.php?route=PandaBangumi&type=subject&id=101'
+    );
+    assert.equal(
+        buildCalendarCoverUrl({ id: 101, cover_version: '1234567890abcdef' }),
+        'https://blog.example/index.php?route=PandaBangumi&type=cover&id=101&v=1234567890abcdef'
+    );
+    assert.equal(
+        buildCollectionCoverUrl({ id: 101, cover_version: '1234567890abcdef' }, 'watching', 'anime'),
+        'https://blog.example/index.php?route=PandaBangumi&type=cover&scope=collection&list=watching&cate=anime&id=101&v=1234567890abcdef'
+    );
+    assert.equal(
+        buildSubjectCoverUrl({ cover_version: '1234567890abcdef' }, 101),
+        'https://blog.example/index.php?route=PandaBangumi&type=cover&scope=subject&id=101&v=1234567890abcdef'
+    );
+} finally {
+    sandbox.window.bgmBase = originalBgmBase;
+}
 
 const dateOffset = days => {
     const date = new Date();
@@ -624,11 +738,110 @@ async function testExternalCoverFallback() {
     ]);
 }
 
+async function testQueryBgmBaseRequests() {
+    const previousBgmBase = sandbox.window.bgmBase;
+    const previousFetch = sandbox.fetch;
+    const previousRAF = sandbox.window.requestAnimationFrame;
+    const previousMatchMedia = sandbox.window.matchMedia;
+    const previousObserver = sandbox.window.IntersectionObserver;
+    const previousGlobalObserver = sandbox.IntersectionObserver;
+    const requestedUrls = [];
+
+    sandbox.window.bgmBase = 'https://blog.example/index.php?route=PandaBangumi';
+    sandbox.window.PandaBangumi.requestQueue = createRequestQueue(2);
+    sandbox.window.requestAnimationFrame = callback => {
+        callback();
+        return 1;
+    };
+    sandbox.window.matchMedia = () => ({ matches: true });
+    class FakeIntersectionObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    }
+    sandbox.window.IntersectionObserver = FakeIntersectionObserver;
+    sandbox.IntersectionObserver = FakeIntersectionObserver;
+
+    try {
+        sandbox.fetch = async url => {
+            requestedUrls.push(url);
+            if (url.includes('type=calendar')) {
+                return fakeResponse(200, [{
+                    id: 1,
+                    items: [{
+                        id: 101,
+                        name: 'Calendar Item',
+                        url: 'javascript:alert(1)',
+                        cover_version: '1234567890abcdef'
+                    }]
+                }]);
+            }
+            return fakeResponse(404, { error: 'not_found' });
+        };
+
+        const cardElement = new FakeElement();
+        await renderCard(101, cardElement);
+
+        const calContainer = new FakeElement();
+        calContainer.setAttribute('data-filter', 'watching');
+        let renderedPanels = null;
+        const originalCreateElement = sandbox.document.createElement;
+        sandbox.document.createElement = tagName => {
+            const el = originalCreateElement(tagName);
+            el.replaceWith = replacement => {
+                if (el.className === 'bgm-calendar-skeleton') {
+                    renderedPanels = replacement;
+                }
+            };
+            return el;
+        };
+        try {
+            await loadCalendar(calContainer);
+        } finally {
+            sandbox.document.createElement = originalCreateElement;
+        }
+        const mondayCard = renderedPanels.children[0].children[0];
+        assert.equal(mondayCard.href, 'https://bgm.tv/');
+        assert.equal(
+            mondayCard.dataset.coverUrl,
+            'https://blog.example/index.php?route=PandaBangumi&type=cover&id=101&v=1234567890abcdef'
+        );
+
+        const listEl = new FakeElement();
+        listEl.className = 'bgm-collection';
+        listEl.dataset.cate = 'anime';
+        listEl.dataset.type = 'watching';
+        listEl.dataset.bgmOffset = '0';
+        const action = new FakeButtonElement();
+        action.closest = selector => (selector === '.bgm-collection' ? listEl : null);
+        await loadMoreBgm(action);
+
+        assert.deepEqual(requestedUrls, [
+            'https://blog.example/index.php?route=PandaBangumi&type=subject&id=101',
+            'https://blog.example/index.php?route=PandaBangumi&type=calendar&filter=watching',
+            'https://blog.example/index.php?route=PandaBangumi&from=0&type=watching&cate=anime'
+        ]);
+    } finally {
+        sandbox.window.bgmBase = previousBgmBase;
+        sandbox.fetch = previousFetch;
+        if (previousRAF === undefined) delete sandbox.window.requestAnimationFrame;
+        else sandbox.window.requestAnimationFrame = previousRAF;
+        if (previousMatchMedia === undefined) delete sandbox.window.matchMedia;
+        else sandbox.window.matchMedia = previousMatchMedia;
+        if (previousObserver === undefined) delete sandbox.window.IntersectionObserver;
+        else sandbox.window.IntersectionObserver = previousObserver;
+        if (previousGlobalObserver === undefined) delete sandbox.IntersectionObserver;
+        else sandbox.IntersectionObserver = previousGlobalObserver;
+        sandbox.window.PandaBangumi.coverObserver = null;
+    }
+}
+
 async function runAsyncTests() {
     await testRequestQueue();
     await testRequestRetries();
     await testLocalCoverRetry();
     await testExternalCoverFallback();
+    await testQueryBgmBaseRequests();
 }
 
 runAsyncTests().then(() => {

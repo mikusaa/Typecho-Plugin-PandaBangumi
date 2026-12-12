@@ -20,12 +20,6 @@ final class CollectionService
     ) {
     }
 
-    private function encode(mixed $data): string
-    {
-        $json = json_encode($data, JSON_UNESCAPED_UNICODE);
-        return $json === false ? '[]' : $json;
-    }
-
     private function fetchRaw(string $userId, int $status, int $subjectType, int $fetchLimit): array
     {
         if ($userId === '') {
@@ -40,10 +34,7 @@ final class CollectionService
         $complete = false;
         $pages = 0;
         $maxPages = (int)ceil($fetchLimit / self::FETCH_PAGE_SIZE);
-        do {
-            if ($pages >= $maxPages) {
-                throw RefreshFailure::budgetExceeded();
-            }
+        while ($pages < $maxPages) {
             $url = $this->config->buildApiUrl('/v0/users/' . rawurlencode($userId) . '/collections')
                 . '?subject_type=' . $subjectType
                 . '&type=' . $status
@@ -77,7 +68,6 @@ final class CollectionService
             if ($responseLimit < 1
                 || $responseLimit > self::FETCH_PAGE_SIZE
                 || $pageCount > $responseLimit
-                || ($pageCount < $responseLimit && $pageOffset + $pageCount < $responseTotal)
             ) {
                 throw RefreshFailure::transient('PandaBangumi collection response pagination was invalid');
             }
@@ -104,7 +94,8 @@ final class CollectionService
                     'id' => $subjectId,
                 );
                 if (count($collections) >= $fetchLimit) {
-                    $complete = $pageOffset + $processed >= $responseTotal;
+                    $complete = ($pageCount < $responseLimit && $processed >= $pageCount)
+                        || $pageOffset + $processed >= $responseTotal;
                     break;
                 }
             }
@@ -114,30 +105,16 @@ final class CollectionService
                 break;
             }
             $offset = $pageOffset + $pageCount;
-            if ($offset >= $responseTotal) {
+            if ($pageCount < $responseLimit || $offset >= $responseTotal) {
                 $complete = true;
-            }
-            if (count($data['data']) === 0 && !$complete) {
-                throw RefreshFailure::transient('PandaBangumi collection response stopped before total');
-            }
-
-            if ($complete) {
                 break;
             }
-        } while (true);
+        }
 
         return array(
             'data' => array_slice($collections, 0, $fetchLimit),
             'complete' => $complete
         );
-    }
-
-    private function normalize(mixed $cache): array
-    {
-        if (!is_array($cache) || !isset($cache['data']) || !is_array($cache['data'])) {
-            return self::EMPTY_CACHE;
-        }
-        return $cache;
     }
 
     private function cacheFileName(string $list, string $category): string
@@ -178,9 +155,9 @@ final class CollectionService
         if ($requiredLimit === 0) {
             return $isCompatible($stored) ? $stored : self::EMPTY_CACHE;
         }
-        $cache = $this->cacheStore->usable($filePath, $validTimeSpan, $stored, $hasCoverage);
+        $cache = $this->cacheStore->usable($stored, $validTimeSpan, $hasCoverage);
         if ($cache !== null) {
-            return $this->normalize($cache);
+            return $cache;
         }
 
         $lockHandle = $this->cacheStore->acquireRefreshLock($filePath);
@@ -193,29 +170,29 @@ final class CollectionService
 
         try {
             $stored = $this->cacheStore->read($filePath);
-            $cache = $this->cacheStore->usable($filePath, $validTimeSpan, $stored, $hasCoverage);
+            $cache = $this->cacheStore->usable($stored, $validTimeSpan, $hasCoverage);
             if ($cache !== null) {
-                return $this->normalize($cache);
+                return $cache;
             }
 
             try {
                 $result = $this->fetchRaw($userId, $status, $this->subjectTypes[$category], $requiredLimit);
             } catch (RateLimitExceeded $error) {
                 if ($hasCoverage($stored)) {
-                    return $this->normalize($this->cacheStore->deferRefresh(
+                    return $this->cacheStore->deferRefresh(
                         $filePath,
                         $stored,
                         max(30, $error->retryAfter())
-                    ));
+                    );
                 }
                 throw $error;
             } catch (RefreshFailure $error) {
                 if ($hasCoverage($stored)) {
-                    return $this->normalize($this->cacheStore->deferRefresh(
+                    return $this->cacheStore->deferRefresh(
                         $filePath,
                         $stored,
                         $error->retryAfter()
-                    ));
+                    );
                 }
                 throw $error;
             }
@@ -232,11 +209,11 @@ final class CollectionService
             if (!$this->cacheStore->write($filePath, $newCache)) {
                 $error = RefreshFailure::transient('PandaBangumi could not commit collection cache');
                 if ($hasCoverage($stored)) {
-                    return $this->normalize($this->cacheStore->deferRefresh(
+                    return $this->cacheStore->deferRefresh(
                         $filePath,
                         $stored,
                         $error->retryAfter()
-                    ));
+                    );
                 }
                 throw $error;
             }
@@ -258,7 +235,6 @@ final class CollectionService
     public function page(array $data, int $pageSize, int $from, string $moreUrl): array
     {
         $from = max(0, $from);
-        $pageSize = max(0, $pageSize);
         $items = array_slice($data, $from, $pageSize);
         $nextOffset = $from + count($items);
 
@@ -295,7 +271,7 @@ final class CollectionService
             $from,
             $this->moreUrl($userId, $type, $category)
         );
-        return $this->encode($this->coverService->prepareCollectionPage($page));
+        return BangumiAPI::encodeJson($this->coverService->prepareCollectionPage($page));
     }
 
     public function subjectIds(

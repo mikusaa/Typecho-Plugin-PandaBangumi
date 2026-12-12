@@ -4,8 +4,6 @@ namespace TypechoPlugin\PandaBangumi;
 
 final class SubjectService
 {
-    private const EMPTY_CACHE = array('time' => 1, 'data' => array());
-
     public function __construct(
         private PluginConfig $config,
         private HttpTransport $http,
@@ -14,24 +12,10 @@ final class SubjectService
     ) {
     }
 
-    private function encode(mixed $data): string
-    {
-        $json = json_encode($data, JSON_UNESCAPED_UNICODE);
-        return $json === false ? '[]' : $json;
-    }
-
-    private function normalize(mixed $cache): array
-    {
-        if (!is_array($cache) || !isset($cache['data']) || !is_array($cache['data'])) {
-            return self::EMPTY_CACHE;
-        }
-        return $cache;
-    }
-
     public function update(int $subjectId, int $validTimeSpan): string
     {
         if ($subjectId <= 0) {
-            return $this->encode(array());
+            return BangumiAPI::encodeJson(array());
         }
 
         $filePath = $this->cacheStore->subjectPath($subjectId);
@@ -53,7 +37,7 @@ final class SubjectService
         };
 
         $stored = $this->cacheStore->read($filePath);
-        $cache = $this->cacheStore->usable($filePath, $validTimeSpan, $stored, $isCompatible);
+        $cache = $this->cacheStore->usable($stored, $validTimeSpan, $isCompatible);
         if ($cache === null) {
             $lockHandle = $this->cacheStore->acquireShardLock('subject', (string)$subjectId);
             if ($lockHandle === false) {
@@ -65,7 +49,7 @@ final class SubjectService
             } else {
                 try {
                     $stored = $this->cacheStore->read($filePath);
-                    $cache = $this->cacheStore->usable($filePath, $validTimeSpan, $stored, $isCompatible);
+                    $cache = $this->cacheStore->usable($stored, $validTimeSpan, $isCompatible);
                     if ($cache === null) {
                         $failure = null;
                         try {
@@ -142,7 +126,6 @@ final class SubjectService
             }
         }
 
-        $cache = $this->normalize($cache);
         $outcome = (string)($cache['outcome'] ?? '');
         if ($outcome === 'not_found') {
             throw RefreshFailure::notFound();
@@ -174,6 +157,6 @@ final class SubjectService
             $data['img_fallback'] = $cover['fallback_url'] ?? '';
             unset($data['cover_version']);
         }
-        return $this->encode($data);
+        return BangumiAPI::encodeJson($data);
     }
 }

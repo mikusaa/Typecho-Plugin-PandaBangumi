@@ -131,13 +131,13 @@ class Action extends Contents implements ActionInterface
         if (!$isCollection && !in_array($type, ['calendar', 'subject', 'cover'], true)) {
             header("Content-Type: application/json; charset=UTF-8");
             echo BangumiAPI::encodeJson(array());
-            exit;
+            return;
         }
 
         $options = Helper::options();
         $pluginOptions = $options->plugin('PandaBangumi');
         $ID = trim((string)($pluginOptions->ID ?? ''));
-        $ValidTimeSpan = PluginConfig::normalizeRefreshInterval($pluginOptions->ValidTimeSpan ?? 86400);
+        $ValidTimeSpan = (int)($pluginOptions->ValidTimeSpan ?? 86400);
         $fromValue = self::queryString('from', '0');
         $From = $fromValue === null ? 0 : (int)$fromValue;
 

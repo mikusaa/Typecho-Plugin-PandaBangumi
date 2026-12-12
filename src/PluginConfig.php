@@ -20,36 +20,36 @@ final class PluginConfig
 
     private function options(): object
     {
-        try {
-            $options = ($this->optionsProvider)();
-            return is_object($options) ? $options : (object)array();
-        } catch (\Throwable $e) {
-            return (object)array();
+        $options = ($this->optionsProvider)();
+        return is_object($options) ? $options : (object)array();
+    }
+
+    public static function isValidApiBase(string $value): bool
+    {
+        $value = trim($value);
+        if ($value === '' || preg_match('/[\x00-\x1F\x7F]/', $value)) {
+            return false;
         }
+
+        $parts = parse_url($value);
+        return is_array($parts)
+            && strtolower((string)($parts['scheme'] ?? '')) === 'https'
+            && !empty($parts['host'])
+            && !isset($parts['user'])
+            && !isset($parts['pass'])
+            && !isset($parts['query'])
+            && !isset($parts['fragment']);
     }
 
     public function apiBase(): string
     {
         $options = $this->options();
         $apiBase = isset($options->ApiBase) ? trim((string)$options->ApiBase) : '';
-        if ($apiBase === '') {
+        if (!self::isValidApiBase($apiBase)) {
             return self::DEFAULT_API_BASE;
         }
 
         $parts = parse_url($apiBase);
-        if (
-            !is_array($parts)
-            || strtolower((string)($parts['scheme'] ?? '')) !== 'https'
-            || empty($parts['host'])
-            || isset($parts['user'])
-            || isset($parts['pass'])
-            || isset($parts['query'])
-            || isset($parts['fragment'])
-            || preg_match('/[\x00-\x1F\x7F]/', $apiBase)
-        ) {
-            return self::DEFAULT_API_BASE;
-        }
-
         $origin = 'https://' . $parts['host'];
         if (isset($parts['port'])) {
             $origin .= ':' . (int)$parts['port'];

@@ -20,7 +20,7 @@ final class HttpClient implements HttpTransport
     public static function appendResponseChunk(string &$content, string $chunk, int $maxBytes = self::MAX_BYTES): int
     {
         $length = strlen($chunk);
-        if (strlen($content) + $length > max(1, $maxBytes)) {
+        if (strlen($content) + $length > $maxBytes) {
             return 0;
         }
         $content .= $chunk;
@@ -61,14 +61,12 @@ final class HttpClient implements HttpTransport
                     ? 'response exceeded 4 MiB'
                     : ($result === false ? curl_error($curl) : 'upstream returned a non-2xx response');
                 error_log('PandaBangumi API request failed: ' . $url . ' HTTP ' . $httpCode . ' ' . $reason);
-                curl_close($curl);
                 throw RefreshFailure::transient(
                     'PandaBangumi upstream request failed: ' . $reason,
                     $httpCode
                 );
             }
 
-            curl_close($curl);
             return $content;
         });
     }

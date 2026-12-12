@@ -8,7 +8,6 @@ final class CalendarService
     // 缓存结构变化时递增，旧缓存只作为刷新失败时的兜底
     private const DATA_VARIANT = 'fields-v1';
     private const MIN_RATING_COUNT = 10;
-    private const EMPTY_CACHE = array('time' => 1, 'data' => array());
 
     public function __construct(
         private PluginConfig $config,
@@ -18,20 +17,6 @@ final class CalendarService
         private CollectionService $collectionService,
         private string $imageVariant
     ) {
-    }
-
-    private function encode(mixed $data): string
-    {
-        $json = json_encode($data, JSON_UNESCAPED_UNICODE);
-        return $json === false ? '[]' : $json;
-    }
-
-    private function normalize(mixed $cache): array
-    {
-        if (!is_array($cache) || !isset($cache['data']) || !is_array($cache['data'])) {
-            return self::EMPTY_CACHE;
-        }
-        return $cache;
     }
 
     private function fetchRaw(): array
@@ -92,9 +77,9 @@ final class CalendarService
         };
 
         $stored = $this->cacheStore->read($filePath);
-        $cache = $this->cacheStore->usable($filePath, $validTimeSpan, $stored, $isCompatible);
+        $cache = $this->cacheStore->usable($stored, $validTimeSpan, $isCompatible);
         if ($cache !== null) {
-            return $this->normalize($cache);
+            return $cache;
         }
 
         $lockHandle = $this->cacheStore->acquireRefreshLock($filePath);
@@ -107,29 +92,29 @@ final class CalendarService
 
         try {
             $stored = $this->cacheStore->read($filePath);
-            $cache = $this->cacheStore->usable($filePath, $validTimeSpan, $stored, $isCompatible);
+            $cache = $this->cacheStore->usable($stored, $validTimeSpan, $isCompatible);
             if ($cache !== null) {
-                return $this->normalize($cache);
+                return $cache;
             }
 
             try {
                 $raw = $this->fetchRaw();
             } catch (RateLimitExceeded $error) {
                 if ($isServable($stored)) {
-                    return $this->normalize($this->cacheStore->deferRefresh(
+                    return $this->cacheStore->deferRefresh(
                         $filePath,
                         $stored,
                         max(30, $error->retryAfter())
-                    ));
+                    );
                 }
                 throw $error;
             } catch (RefreshFailure $error) {
                 if ($isServable($stored)) {
-                    return $this->normalize($this->cacheStore->deferRefresh(
+                    return $this->cacheStore->deferRefresh(
                         $filePath,
                         $stored,
                         $error->retryAfter()
-                    ));
+                    );
                 }
                 throw $error;
             }
@@ -142,11 +127,11 @@ final class CalendarService
             if (!$this->cacheStore->write($filePath, $cache)) {
                 $error = RefreshFailure::transient('PandaBangumi could not commit calendar cache');
                 if ($isServable($stored)) {
-                    return $this->normalize($this->cacheStore->deferRefresh(
+                    return $this->cacheStore->deferRefresh(
                         $filePath,
                         $stored,
                         $error->retryAfter()
-                    ));
+                    );
                 }
                 throw $error;
             }
@@ -161,10 +146,10 @@ final class CalendarService
         string $filter,
         int $validTimeSpan
     ): string {
-        $cache = $this->normalize($this->calendarCache($validTimeSpan));
+        $cache = $this->calendarCache($validTimeSpan);
         $this->coverService->maybeRunMaintenance();
         if ($filter !== 'watching') {
-            return $this->encode($this->coverService->prepareCalendar($cache['data']));
+            return BangumiAPI::encodeJson($this->coverService->prepareCalendar($cache['data']));
         }
 
         $progress = $this->collectionService->subjectProgress(
@@ -192,6 +177,6 @@ final class CalendarService
                 'items' => $items
             );
         }
-        return $this->encode($this->coverService->prepareCalendar($calendar));
+        return BangumiAPI::encodeJson($this->coverService->prepareCalendar($calendar));
     }
 }

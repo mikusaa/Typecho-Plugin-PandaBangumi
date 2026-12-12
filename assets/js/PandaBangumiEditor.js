@@ -14,13 +14,10 @@
         let value = input.trim();
         let id = value;
         if (!/^[1-9]\d*$/.test(value)) {
-            if (/^(bangumi\.tv|bgm\.tv|chii\.in)\//i.test(value)) value = 'https://' + value;
-            // Check the literal URL too: URL() normalizes whitespace, backslashes and dot segments.
-            if (!/^https:\/\/(bangumi\.tv|bgm\.tv|chii\.in)(?::443)?\/subject\/[1-9]\d*\/?(?:[?#][^\s\\]*)?$/i.test(value)) return '';
-            const url = new URL(value);
-            const match = url.pathname.match(/^\/subject\/([1-9]\d*)\/?$/);
-            if (!match) return '';
-            id = match[1];
+            if (/^(?:bangumi\.tv|bgm\.tv|chii\.in)\//i.test(value)) value = 'https://' + value;
+            const match = value.match(/^https:\/\/(?:bangumi\.tv|bgm\.tv|chii\.in)(?::443)?(\/subject\/)([1-9]\d*)\/?(?:[?#][^\s\\]*)?$/i);
+            if (!match || match[1] !== '/subject/') return '';
+            id = match[2];
         }
         return Number.isSafeInteger(Number(id)) ? id : '';
     }

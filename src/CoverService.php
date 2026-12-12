@@ -56,7 +56,7 @@ final class CoverService
     public function describeSource(string $source): ?array
     {
         $source = trim($source);
-        if ($source === '' || preg_match('/[\x00-\x20\x7F]/', $source)) {
+        if ($source === '' || preg_match('/[\x00-\x20\x7F"\\\\]/', $source)) {
             return null;
         }
 
@@ -175,23 +175,27 @@ final class CoverService
             return null;
         }
 
-        $addresses = array();
+        $ipv4 = array();
+        $ipv6 = array();
         foreach ($records as $record) {
             $ip = (string)($record['ip'] ?? $record['ipv6'] ?? '');
             if ($ip === '' || !$this->isPublicIp($ip)) {
                 return null;
             }
-            $addresses[] = $ip;
+            if (str_contains($ip, ':')) {
+                $ipv6[] = '[' . $ip . ']';
+            } else {
+                $ipv4[] = $ip;
+            }
         }
-        if (count($addresses) === 0) {
+        $resolvedIps = array_values(array_unique(array_merge($ipv4, $ipv6)));
+        if (count($resolvedIps) === 0) {
             return null;
         }
 
-        $ip = $addresses[0];
-        $resolvedIp = str_contains($ip, ':') ? '[' . $ip . ']' : $ip;
         return array(
             'url' => $fetchUrl,
-            'resolve' => array($host . ':443:' . $resolvedIp)
+            'resolve' => array($host . ':443:' . implode(',', $resolvedIps))
         );
     }
 
@@ -369,7 +373,6 @@ final class CoverService
         $result = curl_exec($curl);
         $httpCode = (int)curl_getinfo($curl, CURLINFO_RESPONSE_CODE);
         $curlError = curl_error($curl);
-        curl_close($curl);
         fclose($fileHandle);
 
         $mime = $this->cachedMime($tmpFile);

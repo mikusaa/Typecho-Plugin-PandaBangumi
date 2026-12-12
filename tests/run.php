@@ -538,6 +538,12 @@ namespace {
         );
 
         assertSameValue('https://api.bgm.tv', config(array('ApiBase' => 'http://mirror.example.com'))->apiBase());
+        assertSameValue(true, PluginConfig::isValidApiBase('https://mirror.example.com/bgm'));
+        assertSameValue(false, PluginConfig::isValidApiBase(''));
+        assertSameValue(false, PluginConfig::isValidApiBase('http://mirror.example.com'));
+        assertSameValue(false, PluginConfig::isValidApiBase("https://mirror.example.com/\nfoo"));
+        assertSameValue(false, PluginConfig::isValidApiBase('https://mirror.example.com/?a=1'));
+        assertSameValue(false, PluginConfig::isValidApiBase('https://user@mirror.example.com'));
     });
 
     $test('Action rejects array query parameters without warnings', static function (): void {
@@ -659,6 +665,8 @@ namespace {
             assertSameValue('', $other['fallback_url']);
             assertSameValue(null, $service->describeSource('https://user@example.com/image.jpg'));
             assertSameValue(null, $service->describeSource("https://example.com/im\nage.jpg"));
+            assertSameValue(null, $service->describeSource('https://example.com/im"age.jpg'));
+            assertSameValue(null, $service->describeSource('https://example.com/im\\age.jpg'));
             assertSameValue(null, $service->describeSource('file:///tmp/image.jpg'));
         } finally {
             removeTestDirectory($directory);
@@ -803,6 +811,20 @@ namespace {
             $lock = $cacheStore->acquireRefreshLock($file);
             assertTrueValue(is_resource($lock));
             $cacheStore->releaseRefreshLock($lock);
+
+            unlink($file);
+            assertSameValue(
+                $cache,
+                $cacheStore->usable($cache, 60, static fn(array $item): bool => isset($item['data']))
+            );
+            assertSameValue(
+                $shortDeferred,
+                $cacheStore->usable($shortDeferred, 60, static fn(array $item): bool => isset($item['data']))
+            );
+            assertSameValue(
+                null,
+                $cacheStore->usable($expired, 60, static fn(array $item): bool => isset($item['data']))
+            );
         } finally {
             removeTestDirectory($directory);
         }
@@ -874,12 +896,23 @@ namespace {
 
             file_put_contents($cacheStore->statePath('rate-limit.php'), 'invalid');
             assertRateLimited(static fn() => $limiter->consume('test', 2, 1.0));
+            assertRateLimited(static fn() => $limiter->consume('test', 2, 1.0));
+            $now = 1002;
+            $limiter->consume('test', 2, 1.0);
 
             $cacheStore->write($cacheStore->statePath('rate-limit.php'), array(
                 'version' => 1,
-                'buckets' => array('test' => array('tokens' => 'broken'))
+                'buckets' => array(
+                    'test' => array('tokens' => 'broken'),
+                    'other' => array('tokens' => 5.0, 'updated_at' => $now)
+                )
             ));
             assertRateLimited(static fn() => $limiter->consume('test', 2, 1.0));
+            assertRateLimited(static fn() => $limiter->consume('test', 2, 1.0));
+            $now = 1003;
+            $limiter->consume('test', 2, 1.0);
+            $state = $cacheStore->read($cacheStore->statePath('rate-limit.php'));
+            assertSameValue(5.0, (float)$state['buckets']['other']['tokens']);
         } finally {
             removeTestDirectory($directory);
         }
@@ -1029,6 +1062,46 @@ namespace {
             assertSameValue(256, is_array($files) ? count($files) : 0);
             assertTrueValue(is_file($cacheStore->subjectPath(101)));
             assertTrueValue(is_file($temporary));
+        } finally {
+            removeTestDirectory($directory);
+        }
+    });
+
+    $test('Negative Subject caches are evicted before valid Subject caches', static function (): void {
+        $directory = testDirectory();
+        try {
+            $cacheStore = new CacheStore($directory, static fn(): int => 10000);
+            for ($id = 1; $id <= 5; $id++) {
+                $path = $cacheStore->subjectPath($id);
+                $cacheStore->write($path, array(
+                    'time' => 1000,
+                    'subject_id' => $id,
+                    'data' => array('id' => $id)
+                ));
+                touch($path, 1000 + $id);
+            }
+
+            for ($id = 1001; $id <= 1260; $id++) {
+                $path = $cacheStore->subjectPath($id);
+                $cacheStore->write($path, array(
+                    'time' => 2000,
+                    'subject_id' => $id,
+                    'outcome' => $id <= 1130 ? 'not_found' : 'refresh_failed',
+                    'data' => array()
+                ));
+                touch($path, 2000 + $id);
+            }
+
+            $cacheStore->pruneSubjectCaches(1260, 256);
+            $files = glob($cacheStore->directory('subjects') . '/[0-9]*.php');
+            assertSameValue(256, is_array($files) ? count($files) : 0);
+            for ($id = 1; $id <= 5; $id++) {
+                assertTrueValue(is_file($cacheStore->subjectPath($id)), 'valid subject ' . $id . ' preserved');
+            }
+            for ($id = 1001; $id <= 1009; $id++) {
+                assertSameValue(false, is_file($cacheStore->subjectPath($id)), 'oldest negative ' . $id . ' evicted');
+            }
+            assertTrueValue(is_file($cacheStore->subjectPath(1260)));
         } finally {
             removeTestDirectory($directory);
         }
@@ -1825,6 +1898,41 @@ namespace {
             assertSameValue(300, $cache['requested_limit']);
             assertSameValue(300, count($cache['data']));
             assertSameValue(true, $cache['complete']);
+        } finally {
+            removeTestDirectory($directory);
+        }
+    });
+
+    $test('Collection refresh handles hidden items and zero-id subjects without 503', static function (): void {
+        $directory = testDirectory();
+        try {
+            $pluginConfig = config(array('Limit' => 30, 'ImageMode' => 'direct'));
+            $cacheStore = new CacheStore($directory, static fn(): int => 1000);
+            $cover = coverService($pluginConfig, $cacheStore);
+
+            $hiddenHttp = new FakeHttpTransport(array(collectionResponse(array(101, 102), 5, 0)));
+            $hiddenService = collectionService($pluginConfig, $hiddenHttp, $cacheStore, $cover);
+            $hiddenPage = json_decode($hiddenService->update('tester', 'watching', 'anime', 12, 0, 60), true);
+            assertSameValue(array(101, 102), array_column($hiddenPage['items'], 'id'));
+            assertSameValue(false, $hiddenPage['has_more']);
+            $hiddenCache = $cacheStore->read($cacheStore->dataPath('watching-anime.php'));
+            assertSameValue(true, $hiddenCache['complete']);
+
+            $zeroIdFullPage = array_merge(range(1, 29), array(0));
+            $cappedHttp = new FakeHttpTransport(array(collectionResponse($zeroIdFullPage, 35, 0)));
+            $cappedService = collectionService($pluginConfig, $cappedHttp, $cacheStore, $cover);
+            $cappedPage = json_decode($cappedService->update('tester', 'watched', 'anime', 30, 0, 60), true);
+            assertSameValue(range(1, 29), array_column($cappedPage['items'], 'id'));
+            assertSameValue(1, count($cappedHttp->urls));
+            $cappedCache = $cacheStore->read($cacheStore->dataPath('watched-anime.php'));
+            assertSameValue(false, $cappedCache['complete']);
+
+            $zeroIdShortHttp = new FakeHttpTransport(array(collectionResponse(array(201, 0, 202), 3, 0)));
+            $zeroIdShortService = collectionService($pluginConfig, $zeroIdShortHttp, $cacheStore, $cover);
+            $zeroIdShortPage = json_decode($zeroIdShortService->update('tester', 'reading', 'book', 12, 0, 60), true);
+            assertSameValue(array(201, 202), array_column($zeroIdShortPage['items'], 'id'));
+            $zeroIdShortCache = $cacheStore->read($cacheStore->dataPath('reading-book.php'));
+            assertSameValue(true, $zeroIdShortCache['complete']);
         } finally {
             removeTestDirectory($directory);
         }

@@ -20,7 +20,7 @@ final class CacheStore
     {
         $this->root = rtrim($root, '/');
         $this->clock = $clock ?? static fn(): int => time();
-        if (!$this->initialize()) {
+        if (!is_file($this->root . '/state/layout.php') && !$this->initialize()) {
             throw new \RuntimeException('PandaBangumi cache security initialization failed');
         }
     }
@@ -83,7 +83,7 @@ final class CacheStore
 
     public function subjectPath(int $subjectId): string
     {
-        return $this->directory('subjects') . '/' . max(0, $subjectId) . '.php';
+        return $this->directory('subjects') . '/' . $subjectId . '.php';
     }
 
     public function statePath(string $fileName): string
@@ -166,18 +166,21 @@ final class CacheStore
     }
 
     public function usable(
-        string $filePath,
-        int $validTimeSpan,
         array $stored,
+        int $validTimeSpan,
         callable $isCompatible
     ): ?array {
         if (!$isCompatible($stored)) {
             return null;
         }
 
-        $fresh = $this->freshness($filePath, $validTimeSpan);
-        if (is_array($fresh)) {
-            return $fresh;
+        if (
+            array_key_exists('time', $stored)
+            && is_numeric($stored['time'])
+            && $stored['time'] >= 1
+            && $this->now() - $stored['time'] <= $validTimeSpan
+        ) {
+            return $stored;
         }
         return $this->isRefreshDeferred($stored) ? $stored : null;
     }
@@ -202,7 +205,6 @@ final class CacheStore
     /** @return resource|false */
     public function acquireShardLockWithWait(string $scope, string $key, int $waitMilliseconds)
     {
-        $waitMilliseconds = max(0, min(1000, $waitMilliseconds));
         $deadline = hrtime(true) + ($waitMilliseconds * 1000000);
 
         do {
@@ -223,7 +225,6 @@ final class CacheStore
     public function acquireConcurrencySlot(string $scope, int $slots)
     {
         $scope = preg_replace('/[^a-z0-9_-]/i', '', strtolower($scope)) ?: 'upstream';
-        $slots = max(1, min(16, $slots));
         for ($slot = 0; $slot < $slots; $slot++) {
             $filePath = $this->directory('locks') . '/concurrency-' . $scope . '-' . sprintf('%02d', $slot) . '.lock';
             $lockHandle = @fopen($filePath, 'c');
@@ -270,8 +271,27 @@ final class CacheStore
             }
         }
 
-        usort($files, static fn(array $left, array $right): int => $left['modified'] <=> $right['modified']);
-        $remove = max(0, count($files) - max(0, $limit));
+        $remove = count($files) - max(0, $limit);
+        if ($remove <= 0) {
+            return;
+        }
+
+        foreach ($files as &$file) {
+            $cache = $this->read($file['path']);
+            $file['negative'] = in_array(
+                (string)($cache['outcome'] ?? ''),
+                array('not_found', 'refresh_failed'),
+                true
+            );
+        }
+        unset($file);
+
+        usort($files, static function (array $left, array $right): int {
+            if ($left['negative'] !== $right['negative']) {
+                return $left['negative'] ? -1 : 1;
+            }
+            return $left['modified'] <=> $right['modified'];
+        });
         foreach ($files as $file) {
             if ($remove <= 0) {
                 break;

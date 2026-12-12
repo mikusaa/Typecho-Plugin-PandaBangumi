@@ -22,8 +22,6 @@ final class RateLimiter
 
     public function consume(string $bucket, int $capacity, float $refillPerSecond): void
     {
-        $capacity = max(1, $capacity);
-        $refillPerSecond = max(0.001, $refillPerSecond);
         $lockHandle = $this->cacheStore->acquireShardLockWithWait(
             'rate-limit',
             'global',
@@ -37,11 +35,18 @@ final class RateLimiter
             $statePath = $this->cacheStore->statePath('rate-limit.php');
             $stateExists = is_file($statePath);
             $state = $this->cacheStore->read($statePath);
+            $now = $this->cacheStore->now();
             if ($stateExists && (
                 (int)($state['version'] ?? 0) !== 1
                 || !isset($state['buckets'])
                 || !is_array($state['buckets'])
             )) {
+                $this->cacheStore->write($statePath, array(
+                    'version' => 1,
+                    'buckets' => array(
+                        $bucket => array('tokens' => 0.0, 'updated_at' => $now)
+                    )
+                ));
                 throw new RateLimitExceeded(1);
             }
 
@@ -49,7 +54,6 @@ final class RateLimiter
                 $state = array('version' => 1, 'buckets' => array());
             }
 
-            $now = $this->cacheStore->now();
             $hasStoredBucket = array_key_exists($bucket, $state['buckets']);
             $stored = $state['buckets'][$bucket] ?? array();
             if ($hasStoredBucket && (
@@ -58,6 +62,8 @@ final class RateLimiter
                 || !is_numeric($stored['tokens'])
                 || !is_numeric($stored['updated_at'])
             )) {
+                $state['buckets'][$bucket] = array('tokens' => 0.0, 'updated_at' => $now);
+                $this->cacheStore->write($statePath, $state);
                 throw new RateLimitExceeded(1);
             }
             $updatedAt = min($now, (int)($stored['updated_at'] ?? $now));

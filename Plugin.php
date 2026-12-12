@@ -57,7 +57,12 @@ class Plugin implements PluginInterface
         try {
             $cacheInitialized = BangumiAPI::initializeCache();
         } catch (\Throwable $error) {
-            $cacheInitialized = false;
+            error_log('PandaBangumi cache initialization failed: ' . $error->getMessage());
+            throw new PluginException(
+                '启用失败，PandaBangumi 缓存初始化异常：' . $error->getMessage(),
+                0,
+                $error
+            );
         }
         if (!$cacheInitialized) {
             throw new PluginException('启用失败，PandaBangumi 缓存目录不可写或无法完成安全初始化。');
@@ -101,21 +106,12 @@ class Plugin implements PluginInterface
         $ID->addRule('required', _t('请填写 Bangumi 用户 ID。'));
         $form->addInput($ID);
 
+        require_once __DIR__ . '/src/PluginConfig.php';
         $ApiBase = new Text('ApiBase', null, '', _t('Bangumi API 镜像'), _t('填写等价于 https://api.bgm.tv 的 HTTPS 地址，不要附加 /v0 等路径；留空使用官方 API。'));
         $ApiBase->addRule(
             static function ($value): bool {
                 $value = trim((string)$value);
-                if ($value === '') {
-                    return true;
-                }
-                $parts = parse_url($value);
-                return is_array($parts)
-                    && strtolower((string)($parts['scheme'] ?? '')) === 'https'
-                    && !empty($parts['host'])
-                    && !isset($parts['user'])
-                    && !isset($parts['pass'])
-                    && !isset($parts['query'])
-                    && !isset($parts['fragment']);
+                return $value === '' || PluginConfig::isValidApiBase($value);
             },
             _t('请填写有效的 HTTPS API 镜像地址。')
         );
@@ -223,7 +219,7 @@ class Plugin implements PluginInterface
 
         $css = htmlspecialchars(self::pluginAssetUrl('assets/css/PandaBangumi.css'), ENT_QUOTES, 'UTF-8');
         echo '<link rel="stylesheet" href="' . $css . '" />';
-        echo '<script>window.bgmBase=' . json_encode($bgmBase) . ';</script>';
+        echo '<script>window.bgmBase=' . json_encode($bgmBase, JSON_HEX_TAG) . ';</script>';
     }
 
     /**
